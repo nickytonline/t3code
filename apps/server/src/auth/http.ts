@@ -3,6 +3,7 @@ import {
   AuthAccessTokenType,
   AuthAccessWriteScope,
   AuthStandardClientScopes,
+  authScopeResponse,
   AuthGrantScope,
   EnvironmentAuthInvalidError,
   type EnvironmentAuthCredentialFailureReason,
@@ -38,6 +39,7 @@ import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
 import * as EnvironmentAuth from "./EnvironmentAuth.ts";
+import * as PomeriumTrust from "./PomeriumTrust.ts";
 import * as SessionStore from "./SessionStore.ts";
 import { traceAuthenticatedRelayRequest, traceRelayRequest } from "../cloud/traceRelayRequest.ts";
 import { deriveAuthClientMetadata } from "./utils.ts";
@@ -296,6 +298,7 @@ export const layer = HttpApiBuilder.group(
   Effect.fnUntraced(function* (handlers) {
     const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
     const sessions = yield* SessionStore.SessionStore;
+    const pomeriumTrust = yield* PomeriumTrust.PomeriumTrust;
 
     return handlers
       .handle(
@@ -305,6 +308,42 @@ export const layer = HttpApiBuilder.group(
             yield* annotateEnvironmentRequest(args.endpoint.identifier);
             const request = yield* HttpServerRequest.HttpServerRequest;
             const result = yield* serverAuth.getSessionState(request);
+            // Pomerium mints a fresh assertion on each proxied request and expires it in about five minutes.
+            // A valid one becomes an ordinary browser session so later requests, including the WebSocket, use the cookie.
+            if (!result.authenticated && pomeriumTrust.config.enabled) {
+              const header = request.headers[PomeriumTrust.POMERIUM_ASSERTION_HEADER];
+              const outcome = yield* pomeriumTrust.authenticate(
+                typeof header === "string" ? header : undefined,
+              );
+              if (outcome.ok) {
+                const issued = yield* sessions
+                  .issue({
+                    method: "browser-session-cookie",
+                    subject: `pomerium:${outcome.subject}`,
+                    scopes: AuthStandardClientScopes,
+                    client: {
+                      ...deriveAuthClientMetadata({ request }),
+                      label: outcome.email,
+                    },
+                  })
+                  .pipe(
+                    Effect.catch((error) =>
+                      failEnvironmentInternal("browser_session_issuance_failed", error),
+                    ),
+                  );
+                const expiresAt = DateTime.toUtc(issued.expiresAt);
+                yield* appendSessionCookie(request, sessions.cookieName, issued.token, expiresAt);
+                yield* appendCredentialResponseHeaders;
+                return {
+                  authenticated: true as const,
+                  auth: result.auth,
+                  ...authScopeResponse(issued.scopes),
+                  sessionMethod: issued.method,
+                  sessionId: issued.sessionId,
+                  expiresAt,
+                };
+              }
+            }
             const credential = EnvironmentAuth.selectRequestCredential(
               request,
               sessions.cookieName,
@@ -624,4 +663,4 @@ export const layer = HttpApiBuilder.group(
         ),
       );
   }),
-);
+).pipe(Layer.provide(PomeriumTrust.PomeriumTrust.layer));
