@@ -194,13 +194,13 @@ Use this variant in phase 1 as a baseline for keystroke latency, on a port that 
 
 Everything runs on Nick's laptop. One Compose project:
 
-| Service | Role | Published on the laptop |
-| --- | --- | --- |
-| `pomerium` | Proxy, v0.32 or newer | TCP 443, UDP 443, TCP 2222 |
-| `keycloak` | OIDC. See the identity choice below | TCP 8080, for the admin console only |
-| `verify` | Shows the Pomerium JWT | none |
-| `t3` | Web consumer. `t3 serve --host 0.0.0.0 --port 3773` | none |
-| `target` | Terminal consumer. `sshd`, `mosh-server`, `tmux`. No T3 Code | none |
+| Service    | Role                                                         | Published on the laptop              |
+| ---------- | ------------------------------------------------------------ | ------------------------------------ |
+| `pomerium` | Proxy, v0.32 or newer                                        | TCP 443, UDP 443, TCP 2222           |
+| `keycloak` | OIDC. See the identity choice below                          | TCP 8080, for the admin console only |
+| `verify`   | Shows the Pomerium JWT                                       | none                                 |
+| `t3`       | Web consumer. `t3 serve --host 0.0.0.0 --port 3773`          | none                                 |
+| `target`   | Terminal consumer. `sshd`, `mosh-server`, `tmux`. No T3 Code | none                                 |
 
 Give Verify the route from the Keycloak guide: `https://verify.localhost.pomerium.io` to `http://verify:8000`, with `pass_identity_headers: true`. The repo does not publish a container image. Build a small image that runs the `t3` CLI, and put it on the Compose network only.
 
@@ -275,27 +275,56 @@ Move the same Compose topology onto the cluster: ingress controller, LoadBalance
 
 This phase closes the local gaps:
 
-| Gap from local testing | What phase 2 does |
-| --- | --- |
-| Real latency and loss | Repeat the keystroke and `/ws` timings on the LAN, without netem. Keep the phase 1 numbers beside them. |
-| Phone access | Open the T3 Code route from a phone on the LAN, and from off-LAN if the cluster is reachable. The phone uses the web consumer. |
-| Roaming | Move the laptop between networks with Mosh in use. Record whether the TUI survives, and whether HTTP/3 behaves differently from HTTP/2. |
-| Real TLS | Use a certificate the phone and `pomerium-cli` validate. No interstitial, no private CA installed by hand on the phone. |
+| Gap from local testing      | What phase 2 does                                                                                                                                        |
+| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Real latency and loss       | Repeat the keystroke and `/ws` timings on the LAN, without netem. Keep the phase 1 numbers beside them.                                                  |
+| Phone access                | Open the T3 Code route from a phone on the LAN, and from off-LAN if the cluster is reachable. The phone uses the web consumer.                           |
+| Roaming                     | Move the laptop between networks with Mosh in use. Record whether the TUI survives, and whether HTTP/3 behaves differently from HTTP/2.                  |
+| Real TLS                    | Use a certificate the phone and `pomerium-cli` validate. No interstitial, no private CA installed by hand on the phone.                                  |
 | UDP 443 through the network | Confirm QUIC reaches the LoadBalancer. If UDP 443 is dropped, HTTP/2 on TCP 443 is the fallback Pomerium already keeps, and that fallback is the result. |
 
 Re-run the WebSocket idle test from the phone and from the laptop. A load balancer can close an idle connection even when Pomerium's route timeout is disabled. Re-run the Mosh revoke test once, in case the extra hop changes teardown.
 
 Done when a phone can use T3 Code through the cluster, a terminal-only host can run an agent TUI through SSH and Mosh, and the five rows above have a written result.
 
-## Open questions
+## Local proof results
 
-Verified behavior is linked above. These are not:
+Run on this VM with `deploy/pomerium/test/run.sh`. Pomerium v0.34.3, `pomerium-cli` v0.34.1, Keycloak 26.0.7. The one-command suite exited 0.
 
-- The measured gap between CONNECT-UDP over HTTP/2 and over HTTP/3, under loss, including head-of-line delay on the HTTP/2 tunnel. Pomerium recommends HTTP/3 when proxying UDP ([connections](https://www.pomerium.com/docs/internals/connection)). It does not publish that comparison. The number is the phase 1 netem run and the phase 2 LAN run.
-- Whether revoking a client binding kills `mosh-server` or only the CONNECT-UDP tunnel. Documented for client connections and for SSH. Silent on Mosh.
-- Whether Mosh roaming still works when the UDP flow is inside the tunnel, and whether HTTP/3 migration helps. Phase 2.
-- Whether `pomerium-cli` trusts an mkcert certificate with no extra configuration.
-- Whether the homelab load balancer forwards UDP 443. The default Service does not listen for it. The HTTP/3 overlays in the install doc are EKS and GKE.
-- Whether a later change should make T3 Code verify `X-Pomerium-Jwt-Assertion` against Pomerium's JWKS (`/.well-known/pomerium/jwks.json`) and skip pairing. Out of this proof. The header will be present in phase 1 so the choice has evidence.
-- Hosted authenticate versus Keycloak on the homelab, if the cluster already has an identity provider. Hosted authenticate's one-hour session and data collection are documented. A homelab IdP is a Nick decision.
-- Per-datagram audit of an established Mosh or WebSocket session. The documented audit trail is the authorization decision, not a transcript of the session.
+| Check                    | Result                                              |
+| ------------------------ | --------------------------------------------------- |
+| dev@example.com web      | HTTP 200, T3 session `authenticated: true`          |
+| dev@example.com SSH      | `printf ssh-ok` returned `ssh-ok`                   |
+| dev@example.com Mosh     | `agent-tui ready`, then the echo `POMERIUM_MOSH_OK` |
+| web-only@example.com web | HTTP 200, T3 session created                        |
+| web-only@example.com SSH | denied                                              |
+| outsider@example.com web | HTTP 403, authorize log `claim-unauthorized`        |
+| outsider@example.com SSH | denied                                              |
+| missing assertion        | `authenticated: false`                              |
+| bad assertion            | `authenticated: false`                              |
+
+The session cookie subject was `pomerium:<keycloak user id>`. Trust is off unless `T3CODE_POMERIUM_TRUST=true` plus the JWKS URL, issuer, and audience. Unit tests cover a valid assertion, a missing one, expiry, the wrong audience, a bad signature, and the off-by-default config (`vp test run apps/server/src/auth/PomeriumTrust.test.ts`, 6 passed).
+
+Decisions recorded here:
+
+- Keycloak, not the hosted authenticate service. Seeded realm `pomerium`, three fixture users, groups `developers`, `web`, and `outsiders`.
+- Opt-in JWT trust is implemented. A valid assertion becomes a browser session. Pairing still works when the setting is off.
+- Homelab manifests are in `deploy/pomerium/k8s`. They were not applied.
+
+What this VM showed about the open questions:
+
+- **HTTP/3 versus HTTP/2.** With `codec_type: auto`, nothing listened on UDP 443. `pomerium-cli` still tried HTTP/3 first. Two samples failed after 5.0 seconds (`04:58:54Z` to `04:58:59Z`, and `04:59:29Z` to `04:59:34Z`) with `http/3: unsupported: failed to connect to server: timeout: no recent network activity`. The same second as each failure, the CLI connected over HTTP/2 and the Mosh echo succeeded on that path. No loss was injected. `tc netem` was not run. A successful QUIC tunnel was not established.
+- **Revoke.** Not measured. The suite does not sign the user out mid-session. The docs still say a revoked client binding ends the client connection, and they still do not mention Mosh.
+- **Roaming.** Not measured. Phase 2.
+- **`pomerium-cli` and the local certificate.** The CLI used the host trust store after `update-ca-certificates` installed the proof CA. No extra CLI flag was required for that. Browsers and the headless Chrome used for the SSH user-code page needed the CA or `ignoreHTTPSErrors`.
+- **Bridge networking.** Containers on a Compose bridge could not reach each other (connections timed out). Published host ports worked. The Compose file uses the host network for that reason. A normal Docker host should use the bridge and service DNS. The kustomize bundle does.
+- **JWT to session.** Implemented and checked above. No longer an open product question for this proof.
+
+## Still open
+
+- Whether revoking a client binding kills `mosh-server` or only the CONNECT-UDP tunnel.
+- Mosh roaming through the tunnel, and whether HTTP/3 changes it. Needs a listener on UDP 443 (`codec_type: http3`) and a network change.
+- Keystroke timings under `tc netem`, and the same timings on the homelab LAN.
+- How long an idle `GET /ws` survives Pomerium and a load balancer. The session cookie was issued. The socket was not held open.
+- Whether the homelab load balancer forwards UDP 443.
+- Per-datagram audit of an established Mosh or WebSocket session. The log we saw is the authorization decision.
