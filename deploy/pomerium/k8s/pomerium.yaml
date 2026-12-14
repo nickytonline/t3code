@@ -1,0 +1,103 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pomerium
+data:
+  config.yaml: |
+    authenticate_service_url: https://authenticate.example.lab
+    idp_provider: oidc
+    idp_provider_url: http://keycloak:8080/realms/pomerium
+    idp_client_id: pomerium
+    idp_client_secret: local-pomerium-client-secret
+    signing_key_file: /pomerium/ec_private.pem
+    certificate_file: /pomerium/tls.crt
+    certificate_key_file: /pomerium/tls.key
+    address: :443
+    codec_type: http3
+    ssh_address: :4022
+    routes:
+      - from: https://t3.example.lab
+        to: http://t3.example.lab:3773
+        preserve_host_header: true
+        pass_identity_headers: true
+        allow_websockets: true
+        policy:
+          - allow:
+              or:
+                - claim/groups:
+                    has: web
+                - claim/groups:
+                    has: developers
+      - from: ssh://shell
+        to: ssh://target:22
+        policy:
+          - allow:
+              or:
+                - claim/groups:
+                    has: developers
+      - from: udp+https://mosh.example.lab:60001
+        to: udp://target:60001
+        policy:
+          - allow:
+              or:
+                - claim/groups:
+                    has: developers
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pomerium
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: pomerium
+  template:
+    metadata:
+      labels:
+        app: pomerium
+    spec:
+      containers:
+        - name: pomerium
+          image: pomerium/pomerium:v0.34.3
+          args: ["-config", "/pomerium/config.yaml"]
+          ports:
+            - name: https
+              containerPort: 443
+              protocol: TCP
+            - name: quic
+              containerPort: 443
+              protocol: UDP
+            - name: ssh
+              containerPort: 4022
+              protocol: TCP
+          volumeMounts:
+            - name: config
+              mountPath: /pomerium/config.yaml
+              subPath: config.yaml
+      volumes:
+        - name: config
+          configMap:
+            name: pomerium
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: pomerium
+spec:
+  type: LoadBalancer
+  selector:
+    app: pomerium
+  ports:
+    - name: https
+      port: 443
+      targetPort: https
+      protocol: TCP
+    - name: quic
+      port: 443
+      targetPort: quic
+      protocol: UDP
+    - name: ssh
+      port: 4022
+      targetPort: ssh
+      protocol: TCP

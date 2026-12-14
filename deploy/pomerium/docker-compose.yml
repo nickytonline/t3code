@@ -1,0 +1,50 @@
+name: pomerium-t3
+
+# This VM can publish ports to the host, and cannot pass traffic between
+# containers on a bridge. Every service therefore shares the host network and
+# binds a distinct port.
+
+services:
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.0.7
+    network_mode: host
+    command:
+      - start-dev
+      - --import-realm
+      - --https-certificate-file=/opt/keycloak/conf/tls.crt
+      - --https-certificate-key-file=/opt/keycloak/conf/tls.key
+      - --https-port=8443
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: local-keycloak-admin
+      KC_HOSTNAME: "https://127.0.0.1:8443"
+      KC_HOSTNAME_STRICT: "false"
+      KC_HEALTH_ENABLED: "true"
+    volumes:
+      - ./realm:/opt/keycloak/data/import:ro
+      - ./.local/tls.crt:/opt/keycloak/conf/tls.crt:ro
+      - ./.local/tls.key:/opt/keycloak/conf/tls.key:ro
+
+  verify:
+    image: pomerium/verify:latest
+    network_mode: host
+
+  target:
+    build: ./target
+    network_mode: host
+    volumes:
+      - ./.local/ssh/pomerium_user_ca_key.pub:/etc/pomerium/user_ca.pub:ro
+
+  pomerium:
+    image: pomerium/pomerium:v0.34.3
+    network_mode: host
+    depends_on:
+      - keycloak
+      - verify
+      - target
+    volumes:
+      - ./.local/pomerium.yaml:/pomerium/config.yaml:ro
+      - ./.local/ec_private.pem:/pomerium/ec_private.pem:ro
+      - ./.local/tls.crt:/pomerium/tls.crt:ro
+      - ./.local/tls.key:/pomerium/tls.key:ro
+      - ./.local/ssh:/pomerium/ssh:ro

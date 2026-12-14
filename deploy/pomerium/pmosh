@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+LOCAL="$ROOT/.local"
+CLI="${POMERIUM_CLI:-$LOCAL/pomerium-cli}"
+SSH_PORT="${PMOSH_SSH_PORT:-2222}"
+LISTEN="${PMOSH_LISTEN:-127.0.0.1:60001}"
+ROUTE="${PMOSH_ROUTE:-shell}"
+HOST_ADDR="${PMOSH_HOST:-127.0.0.1}"
+UDP_ROUTE="${PMOSH_UDP:-mosh.localhost.pomerium.io:60001}"
+LOGIN="${PMOSH_USER:-agent}"
+KNOWN="$LOCAL/known_hosts"
+mkdir -p "$LOCAL"
+
+if [[ ! -x "$CLI" ]]; then
+  echo "pomerium-cli is missing. Run deploy/pomerium/up first." >&2
+  exit 1
+fi
+
+cli_pid=""
+cleanup() {
+  if [[ -n "$cli_pid" ]]; then
+    kill "$cli_pid" 2>/dev/null || true
+    wait "$cli_pid" 2>/dev/null || true
+  fi
+}
+trap cleanup EXIT
+
+bootstrap="$(
+  ssh -p "$SSH_PORT" \
+    -o StrictHostKeyChecking=accept-new \
+    -o UserKnownHostsFile="$KNOWN" \
+    -o ConnectTimeout=20 \
+    "${LOGIN}@${ROUTE}@${HOST_ADDR}" -- 'export LC_ALL=C.UTF-8 LANG=C.UTF-8; mosh-server new -p 60001'
+)"
+key="$(printf '%s\n' "$bootstrap" | awk '/MOSH CONNECT/ { print $4; exit }')"
+port="$(printf '%s\n' "$bootstrap" | awk '/MOSH CONNECT/ { print $3; exit }')"
+if [[ -z "${key}" || -z "${port}" ]]; then
+  echo "mosh-server did not print a key" >&2
+  printf '%s\n' "$bootstrap" >&2
+  exit 1
+fi
+
+"$CLI" udp --listen "$LISTEN" "$UDP_ROUTE" >"$LOCAL/pmosh-cli.log" 2>&1 &
+cli_pid=$!
+listen_port="${LISTEN##*:}"
+for _ in $(seq 1 50); do
+  if grep -q "listening" "$LOCAL/pmosh-cli.log" 2>/dev/null; then
+    break
+  fi
+  if ! kill -0 "$cli_pid" 2>/dev/null; then
+    echo "pomerium-cli udp exited" >&2
+    cat "$LOCAL/pmosh-cli.log" >&2 || true
+    exit 1
+  fi
+  sleep 0.1
+done
+
+export MOSH_KEY="$key"
+exec mosh-client 127.0.0.1 "$listen_port"

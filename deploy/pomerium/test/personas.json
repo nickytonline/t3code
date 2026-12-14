@@ -1,0 +1,23 @@
+{
+  "dev": {
+    "username": "dev",
+    "email": "dev@example.com",
+    "web": "allow",
+    "ssh": "allow",
+    "mosh": "allow"
+  },
+  "webonly": {
+    "username": "webonly",
+    "email": "web-only@example.com",
+    "web": "allow",
+    "ssh": "deny",
+    "mosh": "deny"
+  },
+  "outsider": {
+    "username": "outsider",
+    "email": "outsider@example.com",
+    "web": "deny",
+    "ssh": "deny",
+    "mosh": "deny"
+  }
+}

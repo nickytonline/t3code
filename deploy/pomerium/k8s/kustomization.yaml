@@ -1,0 +1,14 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: pomerium-proof
+resources:
+  - namespace.yaml
+  - keycloak.yaml
+  - pomerium.yaml
+  - target.yaml
+generatorOptions:
+  disableNameSuffixHash: true
+configMapGenerator:
+  - name: keycloak-realm
+    files:
+      - pomerium-realm.json=../realm/pomerium-realm.json

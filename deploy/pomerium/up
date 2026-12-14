@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="$(cd "$ROOT/../.." && pwd)"
+LOCAL="$ROOT/.local"
+CODEC="${POMERIUM_CODEC:-auto}"
+mkdir -p "$LOCAL/ssh" "$LOCAL/t3-home"
+
+if [[ ! -s "$LOCAL/ec_private.pem" ]]; then
+  openssl ecparam -genkey -name prime256v1 -noout -out "$LOCAL/ec_private.pem"
+fi
+if [[ ! -s "$LOCAL/tls.crt" ]]; then
+  openssl req -x509 -newkey rsa:2048 -keyout "$LOCAL/tls.key" -out "$LOCAL/tls.crt" -days 3 -nodes \
+    -subj "/CN=localhost.pomerium.io" \
+    -addext "subjectAltName=DNS:*.localhost.pomerium.io,DNS:localhost.pomerium.io,DNS:pomerium,DNS:localhost,IP:127.0.0.1"
+fi
+if [[ ! -s "$LOCAL/ssh/pomerium_user_ca_key" ]]; then
+  ssh-keygen -N "" -f "$LOCAL/ssh/pomerium_user_ca_key" -C "Pomerium User CA" >/dev/null
+  ssh-keygen -N "" -t ed25519 -f "$LOCAL/ssh/pomerium_ssh_host_ed25519_key" >/dev/null
+fi
+chmod 600 "$LOCAL/ec_private.pem" "$LOCAL/tls.key" "$LOCAL/ssh/pomerium_user_ca_key" "$LOCAL/ssh/pomerium_ssh_host_ed25519_key"
+
+sed "s/__CODEC_TYPE__/${CODEC}/" "$ROOT/pomerium.yaml.tpl" > "$LOCAL/pomerium.yaml"
+
+if [[ ! -x "$LOCAL/pomerium-cli" ]]; then
+  curl -fsSL -o "$LOCAL/pomerium-cli.tar.gz" \
+    https://github.com/pomerium/cli/releases/download/v0.34.1/pomerium-cli-linux-amd64.tar.gz
+  tar -xzf "$LOCAL/pomerium-cli.tar.gz" -C "$LOCAL"
+  found="$(find "$LOCAL" -type f -name 'pomerium-cli' | head -n 1)"
+  if [[ -z "$found" ]]; then
+    echo "pomerium-cli was not in the release archive" >&2
+    exit 1
+  fi
+  if [[ "$found" != "$LOCAL/pomerium-cli" ]]; then
+    install -m 755 "$found" "$LOCAL/pomerium-cli"
+  fi
+  chmod 755 "$LOCAL/pomerium-cli"
+fi
+
+if ! sudo docker info >/dev/null 2>&1; then
+  echo "docker is not running" >&2
+  exit 1
+fi
+
+sudo docker compose -f "$ROOT/docker-compose.yml" up -d --build
+
+ready() {
+  local url="$1"
+  local i
+  for i in $(seq 1 90); do
+    if curl -fsS --max-time 2 "$url" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 2
+  done
+  return 1
+}
+
+if ! ready "http://127.0.0.1:8080/realms/pomerium/.well-known/openid-configuration"; then
+  echo "keycloak did not become ready" >&2
+  sudo docker compose -f "$ROOT/docker-compose.yml" logs keycloak >&2 || true
+  exit 1
+fi
+
+install_ca() {
+  if [[ -r /etc/ssl/certs/pomerium-local.pem ]] && cmp -s "$LOCAL/tls.crt" /etc/ssl/certs/pomerium-local.pem; then
+    return 0
+  fi
+  sudo cp "$LOCAL/tls.crt" /usr/local/share/ca-certificates/pomerium-local.crt
+  sudo update-ca-certificates >/dev/null
+}
+
+install_ca
+
+start_t3() {
+  if [[ -f "$LOCAL/t3.pid" ]] && kill -0 "$(cat "$LOCAL/t3.pid")" 2>/dev/null; then
+    return 0
+  fi
+  if [[ ! -d "$REPO/node_modules" ]]; then
+    echo "node_modules is missing, so the T3 server was not started" >&2
+    return 0
+  fi
+  export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
+  # shellcheck disable=SC1091
+  . "$NVM_DIR/nvm.sh"
+  nvm use 26.14.0 >/dev/null
+  export T3CODE_HOME="$LOCAL/t3-home"
+  export T3CODE_HOST=0.0.0.0
+  export T3CODE_PORT=3773
+  export T3CODE_NO_BROWSER=true
+  export T3CODE_POMERIUM_TRUST=true
+  export T3CODE_POMERIUM_JWKS_URL=https://t3.localhost.pomerium.io/.well-known/pomerium/jwks.json
+  export T3CODE_POMERIUM_JWT_ISSUER=t3.localhost.pomerium.io
+  export T3CODE_POMERIUM_JWT_AUDIENCE=t3.localhost.pomerium.io
+  export NODE_EXTRA_CA_CERTS="$LOCAL/tls.crt"
+  export SSL_CERT_FILE="$LOCAL/tls.crt"
+  nohup node --experimental-strip-types "$REPO/apps/server/src/bin.ts" serve --host 0.0.0.0 --port 3773 \
+    >"$LOCAL/t3.log" 2>&1 &
+  echo $! >"$LOCAL/t3.pid"
+}
+
+start_t3 || true
+
+echo "stack is up (codec ${CODEC})"
+echo "web  https://t3.localhost.pomerium.io"
+echo "ssh  ssh agent@shell@127.0.0.1 -p 2222"
+echo "cli  $LOCAL/pomerium-cli"
