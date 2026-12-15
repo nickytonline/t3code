@@ -1,0 +1,39 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: target
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: target
+  template:
+    metadata:
+      labels:
+        app: target
+    spec:
+      containers:
+        - name: target
+          image: pomerium-proof-target:local
+          ports:
+            - name: ssh
+              containerPort: 22
+            - name: mosh
+              containerPort: 60001
+              protocol: UDP
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: target
+spec:
+  selector:
+    app: target
+  ports:
+    - name: ssh
+      port: 22
+      targetPort: ssh
+    - name: mosh
+      port: 60001
+      targetPort: mosh
+      protocol: UDP

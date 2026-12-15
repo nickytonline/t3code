@@ -1,0 +1,77 @@
+{
+  "realm": "pomerium",
+  "enabled": true,
+  "displayName": "Pomerium local proof",
+  "sslRequired": "none",
+  "registrationAllowed": false,
+  "loginWithEmailAllowed": true,
+  "duplicateEmailsAllowed": false,
+  "resetPasswordAllowed": false,
+  "groups": [{ "name": "developers" }, { "name": "web" }, { "name": "outsiders" }],
+  "users": [
+    {
+      "username": "dev",
+      "enabled": true,
+      "email": "dev@example.com",
+      "emailVerified": true,
+      "firstName": "Allowed",
+      "lastName": "Dev",
+      "groups": ["developers", "web"],
+      "credentials": [{ "type": "password", "value": "dev-test-password", "temporary": false }]
+    },
+    {
+      "username": "webonly",
+      "enabled": true,
+      "email": "web-only@example.com",
+      "emailVerified": true,
+      "firstName": "Web",
+      "lastName": "Only",
+      "groups": ["web"],
+      "credentials": [{ "type": "password", "value": "web-test-password", "temporary": false }]
+    },
+    {
+      "username": "outsider",
+      "enabled": true,
+      "email": "outsider@example.com",
+      "emailVerified": true,
+      "firstName": "Denied",
+      "lastName": "Outsider",
+      "groups": ["outsiders"],
+      "credentials": [{ "type": "password", "value": "outsider-test-password", "temporary": false }]
+    }
+  ],
+  "clients": [
+    {
+      "clientId": "pomerium",
+      "name": "Pomerium",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "secret": "local-pomerium-client-secret",
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": true,
+      "serviceAccountsEnabled": false,
+      "redirectUris": ["https://authenticate.localhost.pomerium.io/oauth2/callback"],
+      "webOrigins": ["https://authenticate.localhost.pomerium.io"],
+      "attributes": {
+        "post.logout.redirect.uris": "https://authenticate.localhost.pomerium.io/*##https://*.localhost.pomerium.io/*"
+      },
+      "protocolMappers": [
+        {
+          "name": "groups",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-group-membership-mapper",
+          "consentRequired": false,
+          "config": {
+            "claim.name": "groups",
+            "full.path": "false",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true",
+            "introspection.token.claim": "true"
+          }
+        }
+      ]
+    }
+  ]
+}
