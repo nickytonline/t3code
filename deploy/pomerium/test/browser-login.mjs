@@ -1,9 +1,12 @@
-import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
-import path from "node:path";
+import * as NodeModule from "node:module";
+import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
 
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
-const require = createRequire(path.join(repoRoot, "apps/server/package.json"));
+const repoRoot = NodePath.resolve(
+  NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)),
+  "../../..",
+);
+const require = NodeModule.createRequire(NodePath.join(repoRoot, "apps/server/package.json"));
 const { chromium } = require("playwright-core");
 
 const [url, username, password] = process.argv.slice(2);

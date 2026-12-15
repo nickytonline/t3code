@@ -7,11 +7,7 @@
   "loginWithEmailAllowed": true,
   "duplicateEmailsAllowed": false,
   "resetPasswordAllowed": false,
-  "groups": [
-    { "name": "developers" },
-    { "name": "web" },
-    { "name": "outsiders" }
-  ],
+  "groups": [{ "name": "developers" }, { "name": "web" }, { "name": "outsiders" }],
   "users": [
     {
       "username": "dev",
@@ -57,6 +53,9 @@
       "serviceAccountsEnabled": false,
       "redirectUris": ["https://authenticate.localhost.pomerium.io/oauth2/callback"],
       "webOrigins": ["https://authenticate.localhost.pomerium.io"],
+      "attributes": {
+        "post.logout.redirect.uris": "https://authenticate.localhost.pomerium.io/*##https://*.localhost.pomerium.io/*"
+      },
       "protocolMappers": [
         {
           "name": "groups",

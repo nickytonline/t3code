@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$ROOT/../.." && pwd)"
 LOCAL="$ROOT/.local"
-CODEC="${POMERIUM_CODEC:-auto}"
+CODEC="${POMERIUM_CODEC:-http3}"
 mkdir -p "$LOCAL/ssh" "$LOCAL/t3-home"
 
 if [[ ! -s "$LOCAL/ec_private.pem" ]]; then

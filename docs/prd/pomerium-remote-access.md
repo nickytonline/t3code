@@ -75,7 +75,7 @@ The server is one HTTP listener. Default port is 3773 (`DEFAULT_PORT` in `apps/s
 
 Auth belongs to the environment, not to the route. A one-time pairing link (`/pair#token=...`) becomes a session. Browsers send an httpOnly cookie. Bearer and DPoP clients mint a short-lived WebSocket ticket over authenticated HTTP, so the long-lived token is not in the socket URL. Every RPC checks a scope. Sessions are revoked from Sharing and access or `t3 auth session revoke`.
 
-Nothing in the server reads `X-Pomerium-Jwt-Assertion` or `X-Pomerium-Claim-*`. Pomerium identity is invisible to T3 Code today.
+An opt-in setting, off by default, reads `X-Pomerium-Jwt-Assertion` on `GET /api/auth/session` and exchanges a valid assertion for that same browser cookie. With the setting off, the header is ignored. See [Mobile clients](#mobile-clients) for why that cookie does not sign in the native app.
 
 The server already expects a TLS-terminating proxy in front of loopback, which is how Tailscale Serve and T3 Connect's tunnel reach it:
 
@@ -287,6 +287,27 @@ Re-run the WebSocket idle test from the phone and from the laptop. A load balanc
 
 Done when a phone can use T3 Code through the cluster, a terminal-only host can run an agent TUI through SSH and Mosh, and the five rows above have a written result.
 
+## Mobile clients
+
+T3 Code ships a native app and a web UI that a phone browser can use.
+
+The native app is React Native, in `apps/mobile`, for iOS and Android. It is not a wrapper around the website. A saved connection (`apps/mobile/src/lib/connection.ts`) keeps the pairing URL, the HTTP and WebSocket base URLs, and either a bearer token or a DPoP access token. Pairing arrives as a URL or a QR code. The mobile pairing link is `t3code://pair?pairingUrl=...` (`apps/mobile/src/features/connection/pairing.ts`). After pairing, HTTP calls send `Authorization: Bearer` or `Authorization: DPoP` plus a `DPoP` proof (`packages/client-runtime/src/state/environmentHttpAuth.ts`). A WebSocket cannot set those headers, so the upgrade carries a short-lived ticket and the DPoP proof in the `dpop` query parameter (`packages/client-runtime/src/authorization/remote.ts`). The native client does not present the browser session cookie.
+
+The web UI also has a web app manifest (`apps/web/public/manifest.webmanifest`, `display: standalone`). A phone can install that UI from the browser. That install is the same site, with the same cookies. It is not the App Store or Play app.
+
+The Pomerium browser flow works for the phone browser and for that installed web UI. The browser follows the redirect to Keycloak, stores the `_pomerium` cookie, and Pomerium adds `X-Pomerium-Jwt-Assertion` on the proxied request. With the opt-in trust setting, `GET /api/auth/session` turns that assertion into a T3 session cookie, so the web UI does not need a pairing link.
+
+The same flow does not sign in the native app. Pomerium's normal route answers a request that has no session cookie with a redirect to the identity provider. The native HTTP client does not complete that redirect and does not store `_pomerium`. The assertion header is added only after Pomerium has already authorized the request, so the trust setting never runs. The trust setting also only mints a cookie on the session endpoint. Later native calls authenticate with bearer or DPoP, which this proof does not issue from the assertion.
+
+Options, limited to what Pomerium's docs describe:
+
+- **In-app web view.** A web view can follow the Keycloak redirect and use the web UI, because it is a browser. The native client's own HTTP stack does not share that cookie jar, so the React Native screens still have no T3 credential.
+- **Service account JWT.** Pomerium can authenticate a non-browser caller with `Authorization: Bearer Pomerium-${jwt}`, `X-Pomerium-Authorization`, or `Authorization: Pomerium` ([service accounts](https://www.pomerium.com/docs/capabilities/service-accounts)). The docs show that JWT being created in the Enterprise Console or Pomerium Zero, and they tie it to a user so the route policy still applies. `pomerium-cli` accepts the same JWT as `--service-account`. This gets a request through Pomerium without a redirect. It does not mint the bearer or DPoP token the native app sends to T3 Code.
+- **Machine bearer tokens.** A route with `bearer_token_format: jwt` verifies a token from a declared issuer and does not redirect. A missing token is `401`, not a sign-in page. A request that carries both a session cookie and a bearer token is `400` ([bearer token access](https://www.pomerium.com/docs/capabilities/bearer-token-access), [bearer token format](https://www.pomerium.com/docs/reference/bearer-token-format)). Same gap as a service account: Pomerium authorization is not a T3 session.
+- **Keep pairing for the native app.** Pairing still has to reach the T3 server. A cookie-only Pomerium route redirects that call before T3 Code sees it. Pairing works for the native app when the request is allowed through Pomerium by one of the non-browser methods above, or when the app is aimed at a T3 server that is not behind this proxy. This proof does not add that path.
+
+The programmatic login `pomerium-cli` uses for UDP opens a localhost callback (`pomerium_programmatic=true`). A phone has no matching listener. That flow is how the terminal tunnel authenticates, not how the mobile app should.
+
 ## Local proof results
 
 Run on this VM with `deploy/pomerium/test/run.sh`. Pomerium v0.34.3, `pomerium-cli` v0.34.1, Keycloak 26.0.7. The one-command suite exited 0.
@@ -313,18 +334,21 @@ Decisions recorded here:
 
 What this VM showed about the open questions:
 
-- **HTTP/3 versus HTTP/2.** With `codec_type: auto`, nothing listened on UDP 443. `pomerium-cli` still tried HTTP/3 first. Two samples failed after 5.0 seconds (`04:58:54Z` to `04:58:59Z`, and `04:59:29Z` to `04:59:34Z`) with `http/3: unsupported: failed to connect to server: timeout: no recent network activity`. The same second as each failure, the CLI connected over HTTP/2 and the Mosh echo succeeded on that path. No loss was injected. `tc netem` was not run. A successful QUIC tunnel was not established.
-- **Revoke.** Not measured. The suite does not sign the user out mid-session. The docs still say a revoked client binding ends the client connection, and they still do not mention Mosh.
+- **HTTP/3 versus HTTP/2.** `codec_type: http3` listens on UDP 443. `pomerium-cli` then logs `http3tunneler` `connected` in the same second, with no `http3 tunneler failed` line. `pomerium-cli udp --help` has no flag to choose HTTP/2 or HTTP/3. With `codec_type: auto`, UDP 443 is closed, the CLI still tries QUIC first, and that attempt fails after 5.0 seconds (`http/3: unsupported: failed to connect to server: timeout: no recent network activity`, `05:19:40Z` to `05:19:45Z`) before the HTTP/2 tunnel connects. Echo latency, 30 samples, no added delay: direct Mosh p50 20.48 ms, p95 20.71 ms; HTTP/2 tunnel p50 20.02 ms, p95 20.49 ms; HTTP/3 tunnel p50 20.10 ms, p95 20.57 ms. On this host the tunnel is not the expensive hop. `tc qdisc add dev lo root netem delay 50ms` failed with `Specified qdisc kind is unknown`. Kernel 6.12.115+ has no `/lib/modules/6.12.115+/kernel/net/sched` and no `modprobe`, so `sch_netem` cannot be loaded. Loss and delay were not injected.
+- **Revoke.** Disabling the Keycloak user `dev` did not stop Mosh echoes over the next 12 seconds. Pomerium sign-out for the browser session returned `200 Signed Out` and the UDP tunnel was still echoing 20 seconds later. The CLI session is separate from that cookie. The client-binding page listed the SSH key and did not list the UDP tunnel. Clicking revoke dropped an open SSH session in 0.16 seconds (`echo DONE` never ran). Revoking that SSH binding while Mosh was echoing did not stop the echoes. Pomerium's docs say a revoked binding terminates the associated client connection, and they do not mention Mosh ([client bindings](https://www.pomerium.com/docs/internals/client-binding)).
+- **Idle WebSocket.** `GET /ws?orchestrationProtocol=2` through the T3 route, with the dev cookie, returned `101 Switching Protocols`. The socket was still open at 600 seconds. The client then closed it. The route sets `allow_websockets: true` and leaves `timeout` and `idle_timeout` unset, which is the documented way to disable both ([timeouts](https://www.pomerium.com/docs/reference/routes/timeouts)).
 - **Roaming.** Not measured. Phase 2.
 - **`pomerium-cli` and the local certificate.** The CLI used the host trust store after `update-ca-certificates` installed the proof CA. No extra CLI flag was required for that. Browsers and the headless Chrome used for the SSH user-code page needed the CA or `ignoreHTTPSErrors`.
 - **Bridge networking.** Containers on a Compose bridge could not reach each other (connections timed out). Published host ports worked. The Compose file uses the host network for that reason. A normal Docker host should use the bridge and service DNS. The kustomize bundle does.
 - **JWT to session.** Implemented and checked above. No longer an open product question for this proof.
 
+Screenshots and the Mosh transcript are in `deploy/pomerium/test/artifacts/`: Keycloak sign-in, the T3 Code setup screen after a dev login through Pomerium, the outsider 403, and `mosh-session.txt`.
+
 ## Still open
 
-- Whether revoking a client binding kills `mosh-server` or only the CONNECT-UDP tunnel.
-- Mosh roaming through the tunnel, and whether HTTP/3 changes it. Needs a listener on UDP 443 (`codec_type: http3`) and a network change.
-- Keystroke timings under `tc netem`, and the same timings on the homelab LAN.
-- How long an idle `GET /ws` survives Pomerium and a load balancer. The session cookie was issued. The socket was not held open.
+- Mosh roaming through the tunnel. HTTP/3 is listening. A network change was not tested.
+- Keystroke timings under delay and loss. This kernel cannot load `sch_netem`. The homelab LAN is the place to measure that.
+- Whether an idle `/ws` survives a load balancer. It survived 10 minutes against Pomerium on this VM.
 - Whether the homelab load balancer forwards UDP 443.
+- A way for the native app to get a T3 bearer or DPoP session from a Pomerium assertion. The options above stop at Pomerium's authorization.
 - Per-datagram audit of an established Mosh or WebSocket session. The log we saw is the authorization decision.

@@ -5,7 +5,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LOCAL="$ROOT/.local"
 CLI="${POMERIUM_CLI:-$LOCAL/pomerium-cli}"
 SSH_PORT="${PMOSH_SSH_PORT:-2222}"
-LISTEN="${PMOSH_LISTEN:-127.0.0.1:60001}"
+# 60002, not 60001: on this proof the target is the same host, and mosh-server binds 60001.
+LISTEN="${PMOSH_LISTEN:-127.0.0.1:60002}"
 ROUTE="${PMOSH_ROUTE:-shell}"
 HOST_ADDR="${PMOSH_HOST:-127.0.0.1}"
 UDP_ROUTE="${PMOSH_UDP:-mosh.localhost.pomerium.io:60001}"
@@ -42,11 +43,13 @@ if [[ -z "${key}" || -z "${port}" ]]; then
   exit 1
 fi
 
+# pomerium-cli tries QUIC first and waits about 5s before HTTP/2 when UDP 443
+# is closed. codec_type http3 makes that first attempt succeed. There is no CLI flag to skip it.
 "$CLI" udp --listen "$LISTEN" "$UDP_ROUTE" >"$LOCAL/pmosh-cli.log" 2>&1 &
 cli_pid=$!
 listen_port="${LISTEN##*:}"
 for _ in $(seq 1 50); do
-  if grep -q "listening" "$LOCAL/pmosh-cli.log" 2>/dev/null; then
+  if grep -q "udp listener" "$LOCAL/pmosh-cli.log" 2>/dev/null; then
     break
   fi
   if ! kill -0 "$cli_pid" 2>/dev/null; then

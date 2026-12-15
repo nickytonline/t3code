@@ -31,7 +31,11 @@ ssh agent@shell@127.0.0.1 -p 2222
 deploy/pomerium/pmosh
 ```
 
-`pmosh` opens the native SSH route, starts `mosh-server` on UDP 60001, starts `pomerium-cli udp` on `127.0.0.1:60001`, and runs `mosh-client` with `MOSH_KEY`. It kills the local UDP listener on exit.
+`pmosh` opens the native SSH route, starts `mosh-server` on UDP 60001, starts `pomerium-cli udp` on `127.0.0.1:60002`, and runs `mosh-client` with `MOSH_KEY`. The local port is 60002 because this proof runs the target on the same machine as the client. It kills the local UDP listener on exit.
+
+`pomerium-cli udp` has no flag to choose HTTP/2 or HTTP/3. It tries QUIC first. If nothing is listening on UDP 443 it waits about 5 seconds, logs `http3 tunneler failed`, and connects with HTTP/2. `up` defaults `POMERIUM_CODEC` to `http3`, which makes Pomerium listen on UDP 443 so that first attempt succeeds. Set `POMERIUM_CODEC=auto` to force the fallback.
+
+The T3 route sets `allow_websockets: true` and does not set `timeout` or `idle_timeout`. Pomerium then disables both for that route.
 
 ## Homelab manifests
 

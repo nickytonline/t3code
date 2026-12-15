@@ -1,0 +1,14 @@
+Measured on this VM. No delay or loss was injected. tc netem cannot load (qdisc kind unknown, no sch_netem module).
+
+Direct Mosh echo, n=30: p50 20.48 ms, p95 20.71 ms, min 19.50 ms, max 20.72 ms
+HTTP/2 tunnel echo, n=30: p50 20.02 ms, p95 20.49 ms, min 19.19 ms, max 20.90 ms
+HTTP/3 tunnel echo, n=30: p50 20.10 ms, p95 20.57 ms, min 19.26 ms, max 21.11 ms
+
+HTTP/3 connect: http3tunneler connected in the same second. No protocol flag on pomerium-cli udp.
+HTTP/2 fallback with codec auto: QUIC failed after 5.0s (05:19:40Z to 05:19:45Z), then connected.
+
+WebSocket GET /ws?orchestrationProtocol=2: 101 at 0s, still open at 600s, then the client closed it.
+
+Keycloak user disable: Mosh echo still working 12s later.
+Pomerium browser sign-out (200 Signed Out): Mosh echo still working 20s later.
+SSH client-binding revoke: open SSH session exited 0.16s later. The UDP tunnel is not listed on that page and kept echoing.

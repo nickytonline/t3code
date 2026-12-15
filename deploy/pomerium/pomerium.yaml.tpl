@@ -27,6 +27,8 @@ routes:
     preserve_host_header: true
     pass_identity_headers: true
     allow_websockets: true
+    # timeout and idle_timeout stay unset. Pomerium turns both off for a
+    # websocket route unless they are set. That is what the idle hold relies on.
     policy:
       - allow:
           or:
