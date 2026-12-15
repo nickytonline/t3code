@@ -1,6 +1,9 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- JWT ES256 verification uses Node's JWK import.
 import * as NodeCrypto from "node:crypto";
 
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import * as Layer from "effect/Layer";
 import * as Context from "effect/Context";
 import * as Ref from "effect/Ref";
@@ -85,7 +88,7 @@ export function verifyPomeriumAssertion(input: {
   readonly keys: ReadonlyArray<PomeriumJwk>;
   readonly issuer: string;
   readonly audience: string;
-  readonly now: Date;
+  readonly nowSeconds: number;
 }): AssertionResult {
   const token = input.token?.trim() ?? "";
   if (token.length === 0) return { ok: false, reason: "missing" };
@@ -129,8 +132,7 @@ export function verifyPomeriumAssertion(input: {
   if (typeof payload.exp !== "number" || !Number.isFinite(payload.exp)) {
     return { ok: false, reason: "malformed" };
   }
-  const nowSeconds = Math.floor(input.now.getTime() / 1000);
-  if (nowSeconds > payload.exp + CLOCK_SKEW_SECONDS) return { ok: false, reason: "expired" };
+  if (input.nowSeconds > payload.exp + CLOCK_SKEW_SECONDS) return { ok: false, reason: "expired" };
   if (typeof payload.sub !== "string" || payload.sub.length === 0) {
     return { ok: false, reason: "malformed" };
   }
@@ -139,6 +141,11 @@ export function verifyPomeriumAssertion(input: {
   }
   return { ok: true, subject: payload.sub, email: payload.email };
 }
+
+class PomeriumTrustStartupError extends Schema.TaggedError<PomeriumTrustStartupError>()(
+  "PomeriumTrustStartupError",
+  { message: Schema.String },
+) {}
 
 const parseJwks = (body: unknown): ReadonlyArray<PomeriumJwk> | undefined => {
   if (!isRecord(body) || !Array.isArray(body.keys)) return undefined;
@@ -157,7 +164,10 @@ export class PomeriumTrust extends Context.Service<
     Effect.gen(function* () {
       const config = yield* Effect.try({
         try: () => readPomeriumTrustConfig(process.env),
-        catch: (cause) => cause,
+        catch: (cause) =>
+          new PomeriumTrustStartupError({
+            message: cause instanceof Error ? cause.message : "Pomerium trust config is invalid",
+          }),
       });
       const cache = yield* Ref.make<{
         readonly at: number;
@@ -166,40 +176,43 @@ export class PomeriumTrust extends Context.Service<
       const loadKeys = Effect.fn("PomeriumTrust.loadKeys")(function* () {
         if (!config.enabled) return [] as ReadonlyArray<PomeriumJwk>;
         const cached = yield* Ref.get(cache);
-        const now = Date.now();
+        const now = yield* Clock.currentTimeMillis;
         if (cached && now - cached.at < JWKS_TTL_MS) return cached.keys;
         const keys = yield* Effect.tryPromise({
           try: async () => {
+            // oxlint-disable-next-line effecttsgo/global-fetch-in-effect -- JWKS uses the process CA from NODE_EXTRA_CA_CERTS.
             const response = await fetch(config.jwksUrl);
             if (!response.ok) throw new Error(`JWKS responded ${response.status}`);
             const parsed = parseJwks(await response.json());
             if (!parsed || parsed.length === 0) throw new Error("JWKS did not include a key");
             return parsed;
           },
-          catch: (cause) => cause,
+          catch: (cause) =>
+            new PomeriumTrustStartupError({
+              message: cause instanceof Error ? cause.message : "JWKS fetch failed",
+            }),
         }).pipe(Effect.orElseSucceed(() => undefined));
         if (!keys) return cached?.keys;
         yield* Ref.set(cache, { at: now, keys });
         return keys;
       });
-      return {
-        config,
-        authenticate: (token) =>
-          Effect.gen(function* () {
-            if (!config.enabled) return { ok: false, reason: "missing" } as const;
-            if ((token?.trim() ?? "").length === 0)
-              return { ok: false, reason: "missing" } as const;
-            const keys = yield* loadKeys();
-            if (!keys || keys.length === 0) return { ok: false, reason: "signature" } as const;
-            return verifyPomeriumAssertion({
-              token,
-              keys,
-              issuer: config.issuer,
-              audience: config.audience,
-              now: new Date(),
-            });
-          }),
-      };
+      const authenticate = Effect.fn("PomeriumTrust.authenticate")(function* (
+        token: string | undefined,
+      ) {
+        if (!config.enabled) return { ok: false, reason: "missing" } as const;
+        if ((token?.trim() ?? "").length === 0) return { ok: false, reason: "missing" } as const;
+        const keys = yield* loadKeys();
+        if (!keys || keys.length === 0) return { ok: false, reason: "signature" } as const;
+        const now = yield* Clock.currentTimeMillis;
+        return verifyPomeriumAssertion({
+          token,
+          keys,
+          issuer: config.issuer,
+          audience: config.audience,
+          nowSeconds: Math.floor(now / 1000),
+        });
+      });
+      return { config, authenticate };
     }),
   );
 }

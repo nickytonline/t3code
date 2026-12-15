@@ -1,3 +1,4 @@
+// oxlint-disable effecttsgo/node-builtin-import -- The test signs ES256 JWTs with Node's crypto.
 import * as NodeCrypto from "node:crypto";
 import { expect, it } from "@effect/vitest";
 
@@ -9,6 +10,7 @@ import {
 
 const ISSUER = "t3.localhost.pomerium.io";
 const AUDIENCE = "t3.localhost.pomerium.io";
+const NOW_SECONDS = 1_765_670_400;
 
 const base64url = (value: Buffer | string) =>
   (typeof value === "string" ? Buffer.from(value) : value).toString("base64url");
@@ -37,25 +39,24 @@ const sign = (
   return `${input}.${base64url(signature)}`;
 };
 
-const claimsAt = (now: Date, patch?: Record<string, unknown>) => ({
+const claimsAt = (patch?: Record<string, unknown>) => ({
   iss: ISSUER,
   aud: AUDIENCE,
   sub: "user-1",
   email: "dev@example.com",
-  iat: Math.floor(now.getTime() / 1000),
-  exp: Math.floor(now.getTime() / 1000) + 300,
+  iat: NOW_SECONDS,
+  exp: NOW_SECONDS + 300,
   ...patch,
 });
 
 it("accepts a signed assertion for the configured issuer and audience", () => {
-  const now = new Date("2026-12-14T00:00:00Z");
   const { privateKey, jwk } = makeKey();
   const result = verifyPomeriumAssertion({
-    token: sign(privateKey, claimsAt(now)),
+    token: sign(privateKey, claimsAt()),
     keys: [jwk],
     issuer: ISSUER,
     audience: AUDIENCE,
-    now,
+    nowSeconds: NOW_SECONDS,
   });
   expect(result).toEqual({ ok: true, subject: "user-1", email: "dev@example.com" });
 });
@@ -68,7 +69,7 @@ it("rejects a missing assertion", () => {
       keys: [jwk],
       issuer: ISSUER,
       audience: AUDIENCE,
-      now: new Date(),
+      nowSeconds: NOW_SECONDS,
     }).ok,
   ).toBe(false);
   expect(
@@ -77,42 +78,39 @@ it("rejects a missing assertion", () => {
       keys: [jwk],
       issuer: ISSUER,
       audience: AUDIENCE,
-      now: new Date(),
+      nowSeconds: NOW_SECONDS,
     }),
   ).toMatchObject({ ok: false, reason: "missing" });
 });
 
 it("rejects an expired assertion", () => {
-  const now = new Date("2026-12-14T00:00:00Z");
   const { privateKey, jwk } = makeKey();
   const result = verifyPomeriumAssertion({
-    token: sign(privateKey, claimsAt(now, { exp: Math.floor(now.getTime() / 1000) - 120 })),
+    token: sign(privateKey, claimsAt({ exp: NOW_SECONDS - 120 })),
     keys: [jwk],
     issuer: ISSUER,
     audience: AUDIENCE,
-    now,
+    nowSeconds: NOW_SECONDS,
   });
   expect(result).toMatchObject({ ok: false, reason: "expired" });
 });
 
 it("rejects the wrong audience", () => {
-  const now = new Date("2026-12-14T00:00:00Z");
   const { privateKey, jwk } = makeKey();
   const result = verifyPomeriumAssertion({
-    token: sign(privateKey, claimsAt(now, { aud: "other.example" })),
+    token: sign(privateKey, claimsAt({ aud: "other.example" })),
     keys: [jwk],
     issuer: ISSUER,
     audience: AUDIENCE,
-    now,
+    nowSeconds: NOW_SECONDS,
   });
   expect(result).toMatchObject({ ok: false, reason: "audience" });
 });
 
 it("rejects a bad signature", () => {
-  const now = new Date("2026-12-14T00:00:00Z");
   const { privateKey, jwk } = makeKey();
   const other = makeKey();
-  const token = sign(privateKey, claimsAt(now));
+  const token = sign(privateKey, claimsAt());
   const flipped = `${token.slice(0, -4)}AAAA`;
   expect(
     verifyPomeriumAssertion({
@@ -120,16 +118,16 @@ it("rejects a bad signature", () => {
       keys: [jwk],
       issuer: ISSUER,
       audience: AUDIENCE,
-      now,
+      nowSeconds: NOW_SECONDS,
     }),
   ).toMatchObject({ ok: false, reason: "signature" });
   expect(
     verifyPomeriumAssertion({
-      token: sign(other.privateKey, claimsAt(now)),
+      token: sign(other.privateKey, claimsAt()),
       keys: [jwk],
       issuer: ISSUER,
       audience: AUDIENCE,
-      now,
+      nowSeconds: NOW_SECONDS,
     }),
   ).toMatchObject({ ok: false, reason: "signature" });
 });
